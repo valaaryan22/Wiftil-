@@ -17,6 +17,7 @@ function parseBool(value, defaultValue) {
 function getSetupOptions(req, defaultCreateDb = false) {
   return {
     alter: parseBool(req.body?.alter ?? req.query?.alter, true),
+    force: parseBool(req.body?.force ?? req.query?.force, false),
     seedUsers: parseBool(req.body?.seedUsers ?? req.query?.seedUsers, true),
     createDb: parseBool(req.body?.createDb ?? req.query?.createDb, defaultCreateDb),
   };
@@ -47,10 +48,26 @@ async function handleSync(req, res, next) {
 
 async function handleAwsDbSetup(req, res, next) {
   try {
-    const { alter, seedUsers } = getSetupOptions(req, true);
-    const result = await setupService.runAwsDbSetup({ alter, seedUsers });
+    const { alter, force, seedUsers } = getSetupOptions(req, true);
+    const result = await setupService.runAwsDbSetup({ alter, force, seedUsers });
     return successResponse(res, {
       message: 'Database created/verified, synced, and seeded successfully',
+      data: result,
+    });
+  } catch (err) {
+    next(err);
+  }
+}
+
+async function handleClearData(req, res, next) {
+  try {
+    const reseed = parseBool(req.body?.reseed ?? req.query?.reseed, false);
+    const seedUsers = parseBool(req.body?.seedUsers ?? req.query?.seedUsers, true);
+    const result = await setupService.clearAllDatabaseData({ reseed, seedUsers });
+    return successResponse(res, {
+      message: reseed
+        ? 'All database data cleared and re-seeded successfully'
+        : 'All database data cleared successfully',
       data: result,
     });
   } catch (err) {
@@ -65,5 +82,9 @@ router.post('/sync', handleSync);
 // GET & POST /api/v1/setup/aws-db (API equivalent of scripts/setup-aws-db.js)
 router.get('/aws-db', handleAwsDbSetup);
 router.post('/aws-db', handleAwsDbSetup);
+
+// DELETE & POST /api/v1/setup/clear-data (wipe all rows while keeping schema)
+router.delete('/clear-data', handleClearData);
+router.post('/clear-data', handleClearData);
 
 module.exports = router;

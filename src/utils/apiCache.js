@@ -46,6 +46,10 @@ function delPrefix(prefix) {
   }
 }
 
+function clearAll() {
+  store.clear();
+}
+
 /**
  * Wrap an async function with caching.
  *
@@ -78,4 +82,4 @@ const TTL = {
   MANAGER_LIST:    60 * 1000,  // 60 sec — manager dropdown
 };
 
-module.exports = { get, set, del, delPrefix, getOrSet, TTL };
+module.exports = { get, set, del, delPrefix, clearAll, getOrSet, TTL };
