@@ -78,7 +78,7 @@ async function _createNotifications(userIds, { type, title, message, entityType,
 // ─── Service Functions ────────────────────────────────────────────────────────
 
 async function createTask({ requestingUser, title, description, priority, startDate, dueDate, estimatedHours, managerId, docketId, req }) {
-  assertLevel(requestingUser, TASK_CREATE_MIN_LEVEL, 'Only BOSS or ADMIN (level ≤ 2) can create main tasks');
+  assertLevel(requestingUser, TASK_MANAGE_MIN_LEVEL, 'Only Manager level or above (level ≤ 3) can create main tasks');
 
   // ── Validate docketId if provided ──────────────────────────────────────────
   if (docketId) {
@@ -127,7 +127,7 @@ async function createTask({ requestingUser, title, description, priority, startD
     entity: 'Task', entityId: task.id, entityName: task.title,
     targetUserId: managerId || null,
     targetUserName: managerName || null,
-    description: `Admin created task "${task.title}"${docketName ? ` under docket "${docketName}"` : ''}${managerName ? ` and assigned to manager "${managerName}"` : ''}`,
+    description: `${requestingUser.roleLevel <= 2 ? 'Admin' : 'Manager'} created task "${task.title}"${docketName ? ` under docket "${docketName}"` : ''}${managerName ? ` and assigned to manager "${managerName}"` : ''}`,
     newValues: { title, priority, dueDate, managerId, docketId }, req,
   });
 
@@ -229,31 +229,53 @@ async function getTaskById({ id, requestingUser }) {
 }
 
 async function updateTask({ id, requestingUser, data, req }) {
-  assertLevel(requestingUser, TASK_CREATE_MIN_LEVEL, 'Only Admin can update task details');
+  assertLevel(requestingUser, TASK_MANAGE_MIN_LEVEL, 'Only Manager level or above (level ≤ 3) can update task details');
 
-  const task = await db.Task.findOne({ where: { id, deletedAt: null }, attributes: ['id', 'title', 'status'] });
+  const task = await db.Task.findOne({
+    where: { id, deletedAt: null },
+    attributes: ['id', 'title', 'status', 'managerId', 'createdById', 'startDate', 'dueDate'],
+  });
   if (!task) notFound();
+
+  if (requestingUser.roleLevel > 2) {
+    const isTicketManagerOrCreator =
+      task.managerId === requestingUser.id || task.createdById === requestingUser.id;
+    if (!isTicketManagerOrCreator) {
+      const err = new Error('Access denied — only the assigned manager or owner can update this ticket');
+      err.statusCode = HTTP_STATUS.FORBIDDEN;
+      throw err;
+    }
+  }
 
   // ── Date-change approval gate ────────────────────────────────────────────────
   // Level > 2 (MANAGER and below) cannot change dates directly — route to approval flow.
   // Only BOSS (level 1) and ADMIN (level 2) may apply dates immediately.
   const DATE_FIELDS = ['startDate', 'dueDate'];
-  const hasDateChange = DATE_FIELDS.some(f => data[f] !== undefined);
+  const toDateKey = (v) => {
+    if (!v) return null;
+    const d = new Date(v);
+    return Number.isNaN(d.getTime()) ? null : d.toISOString().slice(0, 10);
+  };
+  const startChanged = data.startDate !== undefined && toDateKey(data.startDate) !== toDateKey(task.startDate);
+  const dueChanged   = data.dueDate   !== undefined && toDateKey(data.dueDate)   !== toDateKey(task.dueDate);
+  const hasDateChange = startChanged || dueChanged;
   let pendingDateRequest = null;
 
-  if (hasDateChange && requestingUser.roleLevel > 2) {
-    const requestedStartDate = data.startDate;
-    const requestedEndDate   = data.dueDate;   // stored as requestedEndDate in DCR
+  if (requestingUser.roleLevel > 2) {
+    const requestedStartDate = startChanged ? data.startDate : undefined;
+    const requestedEndDate   = dueChanged   ? data.dueDate   : undefined;
     DATE_FIELDS.forEach(f => delete data[f]);
 
-    pendingDateRequest = await dateChangeRequestService.requestDateChange({
-      requestingUser,
-      entityType: 'Task',
-      entityId: id,
-      requestedStartDate,
-      requestedEndDate,
-      req,
-    });
+    if (hasDateChange) {
+      pendingDateRequest = await dateChangeRequestService.requestDateChange({
+        requestingUser,
+        entityType: 'Task',
+        entityId: id,
+        requestedStartDate,
+        requestedEndDate,
+        req,
+      });
+    }
   }
 
   const allowed = ['title', 'description', 'priority', 'startDate', 'dueDate', 'estimatedHours'];

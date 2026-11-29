@@ -114,10 +114,19 @@ async function _validateAgainstTask(task, { startDate, dueDate, estimatedHours }
   }
 }
 
+function _isAssignedTeamLead(user, task) {
+  return Boolean(task?.assignments?.some(a => a.teamLeadId === user.id));
+}
+
+function _assertAssignedTeamLead(user, task) {
+  if (_isAssignedTeamLead(user, task)) return;
+  forbidden('Only the assigned Team Lead of this ticket can perform this action');
+}
+
 function _assertIsTeamLead(user, task) {
-  // Any user with Level <= 4 (TEAM_LEAD and above) can manage sub-tasks.
-  // Only Level 5+ (EMPLOYEE and below) are blocked.
-  if (user.roleLevel <= 4) return;
+  // Any user with Level <= 4 (TEAM_LEAD and above) or assigned team lead can manage sub-tasks.
+  // Only uninvolved Level 5+ (EMPLOYEE and below) are blocked.
+  if (user.roleLevel <= 4 || _isAssignedTeamLead(user, task)) return;
   forbidden('Only users with Team Lead level or above (level ≤ 4) can manage sub-tasks');
 }
 
@@ -134,10 +143,8 @@ async function _createNotification(userId, { type, title, message, entityType, e
 // ─── CRUD ──────────────────────────────────────────────────────────────────────
 
 async function createSubTask({ requestingUser, taskId, title, description, priority, startDate, dueDate, estimatedHours, req }) {
-  // Access guard is already applied at the route via authorizeLevel(2); no duplicate check needed here.
-
   const task = await _getTask(taskId);
-  _assertIsTeamLead(requestingUser, task);
+  _assertAssignedTeamLead(requestingUser, task);
 
   if (!['ACCEPTED', 'IN_PROGRESS', 'REOPENED'].includes(task.status)) {
     conflict(`Cannot create sub-tasks when task is "${task.status}"`);
@@ -270,7 +277,7 @@ async function deleteSubTask({ requestingUser, taskId, id, req }) {
 
 async function assignSubTask({ requestingUser, taskId, id, assignments, req }) {
   const task = await _getTask(taskId);
-  _assertIsTeamLead(requestingUser, task);
+  _assertAssignedTeamLead(requestingUser, task);
 
   const subTask = await db.SubTask.findOne({ where: { id, taskId }, attributes: ['id', 'title', 'status'] });
   if (!subTask) notFound();

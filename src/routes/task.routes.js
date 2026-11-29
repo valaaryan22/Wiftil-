@@ -14,10 +14,10 @@ router.use(authenticate);
 router.get('/stats', ctrl.getTaskStats);
 
 // ── Task CRUD ─────────────────────────────────────────────────────────────────
-router.post('/',    authorizeLevel(2), ctrl.createTask);      // BOSS/ADMIN only (level ≤ 2)
+router.post('/',    authorizeLevel(3), ctrl.createTask);      // BOSS/ADMIN/MANAGER (level ≤ 3)
 router.get('/',     ctrl.getTasks);                           // All (role-scoped)
 router.get('/:id',  ctrl.getTaskById);
-router.patch('/:id', authorizeLevel(2), ctrl.updateTask);     // BOSS/ADMIN only
+router.patch('/:id', authorizeLevel(3), ctrl.updateTask);     // BOSS/ADMIN/assigned MANAGER (level ≤ 3)
 router.delete('/:id', authorizeLevel(2), ctrl.deleteTask);    // BOSS/ADMIN only
 
 // ── Task Workflow ─────────────────────────────────────────────────────────────
