@@ -234,7 +234,7 @@ async function getAllInvoices({
     where,
     include: [
       { model: db.Client, as: 'client', attributes: ['id', 'name', 'clientCode', 'logo'] },
-      { model: db.ClientPackage, as: 'package', attributes: ['id', 'name', 'packageType'], required: false },
+      { model: db.ClientPackage, as: 'package', attributes: ['id', 'name', 'packageType', 'billingCycle'], required: false },
       { model: db.User, as: 'createdBy', attributes: ['id', 'firstName', 'lastName'] },
       { model: db.User, as: 'reviewedBy', attributes: ['id', 'firstName', 'lastName'], required: false },
       { model: db.User, as: 'invoiceApprovedBy', attributes: ['id', 'firstName', 'lastName'], required: false },
@@ -746,8 +746,8 @@ async function getInvoiceById(invoiceId) {
   const invoice = await db.ClientPayment.findOne({
     where: { id: invoiceId, paymentType: 'INVOICE', deletedAt: null },
     include: [
-      { model: db.Client, as: 'client', attributes: ['id', 'name', 'clientCode', 'gst', 'locationPreference', 'email', 'phone'] },
-      { model: db.ClientPackage, as: 'package', attributes: ['id', 'name', 'packageType'], required: false },
+      { model: db.Client, as: 'client', attributes: ['id', 'name', 'clientCode', 'gst', 'locationPreference', 'email', 'phone', 'billingDate'] },
+      { model: db.ClientPackage, as: 'package', attributes: ['id', 'name', 'packageType', 'billingCycle'], required: false },
     ],
   });
   

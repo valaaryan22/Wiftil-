@@ -7,9 +7,12 @@ const { HTTP_STATUS } = require('../constants');
  * 404 handler — for unknown routes
  */
 function notFoundHandler(req, res) {
+  const message = `Route ${req.method} ${req.originalUrl} not found`;
+  res.locals._errorLogged = true;
+  logger.error(`404 Not Found: ${message}`, { ip: req.ip });
   res.status(HTTP_STATUS.NOT_FOUND).json({
     success: false,
-    message: `Route ${req.method} ${req.originalUrl} not found`,
+    message,
   });
 }
 
@@ -20,15 +23,14 @@ function notFoundHandler(req, res) {
 function errorHandler(err, req, res, next) {
   const statusCode = err.statusCode || HTTP_STATUS.INTERNAL_SERVER_ERROR;
 
-  // Don't log expected authentication errors as "Unhandled error"
-  if (statusCode !== HTTP_STATUS.UNAUTHORIZED && err.name !== 'JsonWebTokenError' && err.name !== 'TokenExpiredError') {
-    logger.error('Unhandled error:', {
-      message: err.message,
-      stack:   process.env.NODE_ENV === 'development' ? err.stack : undefined,
-      url:     req.originalUrl,
-      method:  req.method,
-    });
-  }
+  res.locals._errorLogged = true;
+  logger.error(`API Error [${statusCode}] ${req.method} ${req.originalUrl}: ${err.message}`, {
+    name: err.name,
+    code: err.code || err.original?.code || err.parent?.code,
+    sqlMessage: err.original?.sqlMessage || err.parent?.sqlMessage,
+    cause: err.cause,
+    stack: err.stack,
+  });
 
   // Prisma known errors
   if (err.code === 'P2002') {
