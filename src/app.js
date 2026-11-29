@@ -5,10 +5,10 @@ require('dotenv').config();
 const express     = require('express');
 const helmet      = require('helmet');
 const cors        = require('cors');
-const morgan      = require('morgan');
 const compression = require('compression');
 
 // const { globalRateLimiter } = require('./middlewares/rateLimiter.middleware');
+const { requestLogger } = require('./middlewares/requestLogger.middleware');
 const { errorHandler, notFoundHandler } = require('./middlewares/error.middleware');
 const apiRouter = require('./routes/index');
 const logger = require('./utils/logger');
@@ -33,6 +33,11 @@ app.use((req, res, next) => {
   };
   next();
 });
+
+// ─────────────────────────────────────────────
+// HTTP Request & Error Console Logger
+// ─────────────────────────────────────────────
+app.use(requestLogger);
 
 // ─────────────────────────────────────────────
 // Gzip Compression (reduces payload up to 70%)
@@ -64,15 +69,6 @@ app.use(cors({
 // ─────────────────────────────────────────────
 app.use(express.json({ limit: '10mb' }));
 app.use(express.urlencoded({ extended: true, limit: '10mb' }));
-
-// ─────────────────────────────────────────────
-// HTTP Request Logger
-// ─────────────────────────────────────────────
-if (process.env.NODE_ENV !== 'test') {
-  app.use(morgan('combined', {
-    stream: { write: (msg) => logger.info(msg.trim()) }
-  }));
-}
 
 // ─────────────────────────────────────────────
 // Global Rate Limiter

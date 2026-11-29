@@ -32,6 +32,47 @@ function getAssetAsBase64(relativePaths) {
 }
 
 /**
+ * Enriches invoice data with base64 assets (logo, signature, UPI QR code)
+ * without launching Puppeteer. Used both by server-side PDF rendering and
+ * the JSON pdf-data API for client-side PDF rendering.
+ */
+async function enrichInvoiceData(data) {
+    const enriched = { ...data };
+
+    if (!enriched.companyLogo) {
+        enriched.companyLogo = getAssetAsBase64([
+            '../assets/logo Full Mark.png',
+            '../../temp/logo Full Mark.png',
+            '../assets/Logo PNG.png',
+            '../../temp/Logo PNG.png'
+        ]);
+    }
+    if (!enriched.signatureImage) {
+        enriched.signatureImage = getAssetAsBase64([
+            '../assets/Signature.png',
+            '../../temp/Signature.png'
+        ]);
+    }
+    if (!enriched.qrCodeDataUri && QRCode) {
+        try {
+            const upiUrl = `upi://pay?pa=WIFTIL@SBI&pn=WIFTIL%20TECHNOLOGY%20PVT%20LTD&am=${Number(enriched.totalAmount || 0).toFixed(2)}&cu=INR`;
+            enriched.qrCodeDataUri = await QRCode.toDataURL(upiUrl, {
+                width: 250,
+                margin: 1,
+                color: {
+                    dark: '#00262C',
+                    light: '#FFFFFF'
+                }
+            });
+        } catch (qrErr) {
+            logger.warn('Failed to generate offline QR code Data URI:', qrErr);
+        }
+    }
+
+    return enriched;
+}
+
+/**
  * Generates a PDF buffer from an EJS template and data
  * @param {string} templateName - Name of the EJS template (without .ejs extension)
  * @param {object} data - Data to inject into the template
@@ -42,40 +83,12 @@ async function generatePdf(templateName, data) {
         const templatePath = path.join(__dirname, '../templates', `${templateName}.ejs`);
         
         // Enrich data for invoice template
-        if (templateName === 'invoice') {
-            if (!data.companyLogo) {
-                data.companyLogo = getAssetAsBase64([
-                    '../assets/logo Full Mark.png',
-                    '../../temp/logo Full Mark.png',
-                    '../assets/Logo PNG.png',
-                    '../../temp/Logo PNG.png'
-                ]);
-            }
-            if (!data.signatureImage) {
-                data.signatureImage = getAssetAsBase64([
-                    '../assets/Signature.png',
-                    '../../temp/Signature.png'
-                ]);
-            }
-            if (!data.qrCodeDataUri && QRCode) {
-                try {
-                    const upiUrl = `upi://pay?pa=WIFTIL@SBI&pn=WIFTIL%20TECHNOLOGY%20PVT%20LTD&am=${(data.totalAmount || 0).toFixed(2)}&cu=INR`;
-                    data.qrCodeDataUri = await QRCode.toDataURL(upiUrl, {
-                        width: 250,
-                        margin: 1,
-                        color: {
-                            dark: '#00262C',
-                            light: '#FFFFFF'
-                        }
-                    });
-                } catch (qrErr) {
-                    logger.warn('Failed to generate offline QR code Data URI:', qrErr);
-                }
-            }
-        }
+        const renderData = templateName === 'invoice'
+            ? await enrichInvoiceData(data)
+            : data;
 
         // Render HTML from EJS template
-        const html = await ejs.renderFile(templatePath, data, { async: true });
+        const html = await ejs.renderFile(templatePath, renderData, { async: true });
         
         // Launch Puppeteer
         const browser = await puppeteer.launch({
@@ -133,6 +146,7 @@ function numberToWords(num) {
 }
 
 module.exports = {
+    enrichInvoiceData,
     generatePdf,
     numberToWords
 };

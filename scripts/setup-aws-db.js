@@ -21,7 +21,7 @@ const DB_NAME = process.env.DB_NAME || 'wiftil';
 
 const DIALECT_OPTS = {
   connectTimeout: 30000,
-  socketKeepAlive: true,
+  enableKeepAlive: true,
 };
 
 async function main() {
