@@ -1,6 +1,7 @@
 'use strict';
 
 const { HTTP_STATUS } = require('../constants');
+const logger = require('./logger');
 
 /**
  * Standard success response
@@ -16,6 +17,11 @@ function successResponse(res, { statusCode = HTTP_STATUS.OK, message = 'Success'
  * Standard error response
  */
 function errorResponse(res, { statusCode = HTTP_STATUS.INTERNAL_SERVER_ERROR, message = 'Internal Server Error', errors = null } = {}) {
+  const req = res.req;
+  const routeInfo = req ? `${req.method} ${req.originalUrl}` : 'unknown route';
+  res.locals._errorLogged = true;
+  logger.error(`Error Response [${statusCode}] ${routeInfo}: ${message}`, errors ? { errors } : undefined);
+
   const response = { success: false, message };
   if (errors) response.errors = errors;
   return res.status(statusCode).json(response);

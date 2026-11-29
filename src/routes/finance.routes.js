@@ -40,6 +40,17 @@ router.get(
   ctrl.getAllInvoices
 );
 
+// GET /finance/invoices/:invoiceId/pdf-data (JSON data + base64 assets for client-side PDF rendering)
+router.get(
+  '/invoices/:invoiceId/pdf-data',
+  authorizeLevel(FINANCE_MANAGE_MAX_LEVEL),
+  [
+    param('invoiceId').isUUID().withMessage('Valid invoice ID required'),
+  ],
+  validate,
+  ctrl.getInvoicePdfData
+);
+
 // GET /finance/invoices/:invoiceId/pdf
 router.get(
   '/invoices/:invoiceId/pdf',
