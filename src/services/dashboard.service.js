@@ -2,6 +2,7 @@
 
 const { Op, fn, col, literal } = require('sequelize');
 const { db } = require('../database/client');
+const dateChangeRequestService = require('./dateChangeRequest.service');
 
 // ─── Reusable attribute/include snippets ─────────────────────────────────────
 
@@ -148,11 +149,21 @@ async function getDashboardSummary(userId) {
   ]);
 
   // ── Date Change Requests ──────────────────────────────────────────────
-  const reqWhere = isManager ? {} : { requestedById: userId };
-  const [reqTotal, reqPending] = await Promise.all([
-    db.DateChangeRequest.count({ where: reqWhere }),
-    db.DateChangeRequest.count({ where: { ...reqWhere, status: 'PENDING' } }),
-  ]);
+  const userLevel = user?.role?.accessLevel ?? 5;
+  let reqTotal = 0;
+  let reqPending = 0;
+  if (userLevel <= 2) {
+    [reqTotal, reqPending] = await Promise.all([
+      db.DateChangeRequest.count(),
+      db.DateChangeRequest.count({ where: { status: 'PENDING' } }),
+    ]);
+  } else {
+    const visibleRequests = await dateChangeRequestService.getDateChangeRequests({
+      requestingUser: { id: userId, roleLevel: userLevel },
+    });
+    reqTotal = visibleRequests.length;
+    reqPending = visibleRequests.filter(r => r.status === 'PENDING').length;
+  }
 
   // ── Reminders ──────────────────────────────────────────────────────────
   const now = new Date();

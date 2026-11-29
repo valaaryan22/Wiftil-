@@ -38,12 +38,12 @@ const config = {
     },
 
   // ── Driver Options ───────────────────────────────────────────
-  // socketKeepAlive (not keepAlive) is the correct mysql2 option.
-  // connectTimeout bumped to 20s for cross-region AWS latency.
+  // enableKeepAlive (not socketKeepAlive) is the valid mysql2 option.
+  // connectTimeout bumped to 20s for remote DB latency.
   // compress reduces bytes-over-wire for large result sets.
   dialectOptions: {
     connectTimeout:  20000,
-    socketKeepAlive: true,   // correct mysql2 TCP keep-alive option
+    enableKeepAlive: true,
     compress:        true,   // wire-level compression for large payloads
   },
 };

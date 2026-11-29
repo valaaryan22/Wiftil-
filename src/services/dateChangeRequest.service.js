@@ -24,19 +24,28 @@ function conflict(msg) {
 
 /**
  * Resolve the notification target IDs for a date-change request.
- * - Docket  ? assigned DocketManagers; fallback to docket.createdById
- * - Task    ? task.managerId; fallback to level = 2 users
- * - SubTask ? parent task.managerId; fallback to sub-task createdById
+ * - Docket  ? docket.createdById (owner); fallback to level <= 2 users
+ * - Task    ? task.createdById (owner); fallback to level <= 2 users
+ * - SubTask ? subTask.createdById / parent task owner / manager; fallback to level <= 2 users
  */
-async function _resolveManagerIds(entityType, entityId) {
+async function _getAdminUserIds() {
+  const admins = await db.User.findAll({
+    include: [{ model: db.RoleDefinition, as: 'role', attributes: ['accessLevel'], where: { accessLevel: { [Op.lte]: 2 } } }],
+    attributes: ['id'],
+  });
+  return admins.map(u => u.id);
+}
+
+async function _resolveManagerIds(entityType, entityId, requestingUserId) {
   if (entityType === 'Docket') {
     const docket = await db.Docket.findByPk(entityId, {
       attributes: ['id', 'createdById'],
-      include: [{ model: db.DocketManager, as: 'managers', attributes: ['managerId'] }],
     });
     if (!docket) notFound('Docket');
-    const managerIds = (docket.managers || []).map(m => m.managerId);
-    return managerIds.length ? managerIds : [docket.createdById];
+    if (docket.createdById && docket.createdById !== requestingUserId) {
+      return [docket.createdById];
+    }
+    return _getAdminUserIds();
   }
 
   if (entityType === 'Task') {
@@ -44,13 +53,10 @@ async function _resolveManagerIds(entityType, entityId) {
       attributes: ['id', 'managerId', 'createdById'],
     });
     if (!task) notFound('Task');
-    if (task.managerId) return [task.managerId];
-    // Fallback: notify BOSS/ADMIN (level <= 2)
-    const admins = await db.User.findAll({
-      include: [{ model: db.RoleDefinition, as: 'role', attributes: ['accessLevel'], where: { accessLevel: { [Op.lte]: 2 } } }],
-      attributes: ['id'],
-    });
-    return admins.map(u => u.id);
+    if (task.createdById && task.createdById !== requestingUserId) {
+      return [task.createdById];
+    }
+    return _getAdminUserIds();
   }
 
   if (entityType === 'SubTask') {
@@ -59,11 +65,73 @@ async function _resolveManagerIds(entityType, entityId) {
       include: [{ model: db.Task, as: 'task', attributes: ['managerId', 'createdById'] }],
     });
     if (!subTask) notFound('SubTask');
-    const managerId = subTask.task?.managerId;
-    return managerId ? [managerId] : [subTask.createdById];
+    const targets = [subTask.createdById, subTask.task?.createdById, subTask.task?.managerId]
+      .filter(id => id && id !== requestingUserId);
+    return targets.length ? [...new Set(targets)] : _getAdminUserIds();
   }
 
   return [];
+}
+
+async function _buildEntityOwnerLookup(requests) {
+  const docketIds = new Set();
+  const taskIds = new Set();
+  const subTaskIds = new Set();
+
+  for (const r of requests) {
+    const type = String(r.entityType || '').toUpperCase();
+    if (type === 'DOCKET' && r.entityId) docketIds.add(r.entityId);
+    else if (type === 'TASK' && r.entityId) taskIds.add(r.entityId);
+    else if (type === 'SUBTASK' && r.entityId) subTaskIds.add(r.entityId);
+  }
+
+  const [dockets, tasks, subTasks] = await Promise.all([
+    docketIds.size
+      ? db.Docket.findAll({ where: { id: { [Op.in]: Array.from(docketIds) } }, attributes: ['id', 'createdById'] })
+      : [],
+    taskIds.size
+      ? db.Task.findAll({ where: { id: { [Op.in]: Array.from(taskIds) } }, attributes: ['id', 'createdById', 'managerId'] })
+      : [],
+    subTaskIds.size
+      ? db.SubTask.findAll({
+          where: { id: { [Op.in]: Array.from(subTaskIds) } },
+          attributes: ['id', 'createdById', 'taskId'],
+          include: [{ model: db.Task, as: 'task', attributes: ['id', 'createdById', 'managerId'] }],
+        })
+      : [],
+  ]);
+
+  return {
+    dockets: new Map(dockets.map(d => [d.id, d])),
+    tasks: new Map(tasks.map(t => [t.id, t])),
+    subTasks: new Map(subTasks.map(st => [st.id, st])),
+  };
+}
+
+function _canReviewDateChangeRequest(dcr, requestingUser, lookup) {
+  if (!dcr || !requestingUser) return false;
+  if (requestingUser.roleLevel <= 2) return true;
+  if (dcr.requestedById === requestingUser.id) return false;
+
+  const type = String(dcr.entityType || '').toUpperCase();
+  if (type === 'DOCKET') {
+    const docket = lookup.dockets.get(dcr.entityId);
+    return Boolean(docket && docket.createdById === requestingUser.id);
+  }
+  if (type === 'TASK') {
+    const task = lookup.tasks.get(dcr.entityId);
+    return Boolean(task && task.createdById === requestingUser.id);
+  }
+  if (type === 'SUBTASK') {
+    const subTask = lookup.subTasks.get(dcr.entityId);
+    if (!subTask) return false;
+    return Boolean(
+      subTask.createdById === requestingUser.id ||
+      subTask.task?.createdById === requestingUser.id ||
+      subTask.task?.managerId === requestingUser.id
+    );
+  }
+  return false;
 }
 
 /**
@@ -180,7 +248,7 @@ async function requestDateChange({ requestingUser, entityType, entityId, request
     status: DATE_CHANGE_STATUS.PENDING,
   });
 
-  const managerIds = await _resolveManagerIds(entityType, entityId);
+  const managerIds = await _resolveManagerIds(entityType, entityId, requestingUser.id);
   await _notify(managerIds, {
     type:       'DATE_CHANGE_REQUESTED',
     title:      'Date Change Request',
@@ -213,12 +281,16 @@ async function requestDateChange({ requestingUser, entityType, entityId, request
  * Manager approves a pending request ? dates are applied immediately.
  */
 async function approveDateChange({ requestingUser, requestId, comment, req }) {
-  if (requestingUser.roleLevel > 2) {
-    forbidden('Only Manager level or above (level = 3) can approve date-change requests');
-  }
-
   const dcr = await db.DateChangeRequest.findByPk(requestId);
   if (!dcr) notFound('Date-change request');
+
+  if (requestingUser.roleLevel > 2) {
+    const lookup = await _buildEntityOwnerLookup([dcr]);
+    if (!_canReviewDateChangeRequest(dcr, requestingUser, lookup)) {
+      forbidden('Only the owner of this item or Boss/Admin (level ≤ 2) can approve date-change requests');
+    }
+  }
+
   if (dcr.status !== DATE_CHANGE_STATUS.PENDING) {
     conflict(`This request has already been ${dcr.status.toLowerCase()}`);
   }
@@ -266,12 +338,16 @@ async function approveDateChange({ requestingUser, requestId, comment, req }) {
  * Manager rejects a pending request ? no date changes applied.
  */
 async function rejectDateChange({ requestingUser, requestId, comment, req }) {
-  if (requestingUser.roleLevel > 2) {
-    forbidden('Only Manager level or above (level = 3) can reject date-change requests');
-  }
-
   const dcr = await db.DateChangeRequest.findByPk(requestId);
   if (!dcr) notFound('Date-change request');
+
+  if (requestingUser.roleLevel > 2) {
+    const lookup = await _buildEntityOwnerLookup([dcr]);
+    if (!_canReviewDateChangeRequest(dcr, requestingUser, lookup)) {
+      forbidden('Only the owner of this item or Boss/Admin (level ≤ 2) can reject date-change requests');
+    }
+  }
+
   if (dcr.status !== DATE_CHANGE_STATUS.PENDING) {
     conflict(`This request has already been ${dcr.status.toLowerCase()}`);
   }
@@ -311,7 +387,7 @@ async function rejectDateChange({ requestingUser, requestId, comment, req }) {
 
 /**
  * List date-change requests.
- * Managers (level <= 3) see all; others see only their own.
+ * Level <= 2 (Boss, Admin) see all; other users see only requests for entities they own.
  */
 async function getDateChangeRequests({ requestingUser, entityType, entityId, status }) {
   const where = {};
@@ -319,16 +395,18 @@ async function getDateChangeRequests({ requestingUser, entityType, entityId, sta
   if (entityId)   where.entityId   = entityId;
   if (status)     where.status     = status;
 
-  // Non-managers can only see their own requests
-  if (requestingUser.roleLevel > 2) {
-    where.requestedById = requestingUser.id;
-  }
-
-  return db.DateChangeRequest.findAll({
+  const requests = await db.DateChangeRequest.findAll({
     where,
     include: DCR_INCLUDE,
     order: [['created_at', 'DESC']],
   });
+
+  if (requestingUser.roleLevel <= 2 || requests.length === 0) {
+    return requests;
+  }
+
+  const lookup = await _buildEntityOwnerLookup(requests);
+  return requests.filter(dcr => _canReviewDateChangeRequest(dcr, requestingUser, lookup));
 }
 
 module.exports = {
