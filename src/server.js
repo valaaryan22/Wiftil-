@@ -11,8 +11,18 @@ const NODE_ENV = process.env.NODE_ENV || 'development';
 
 async function startServer() {
   try {
-    // Verify DB connection
-    await connectDB();
+    // Verify DB connection; if the database itself doesn't exist yet (ER_BAD_DB_ERROR),
+    // still boot the HTTP server so /api/v1/setup/aws-db can create and sync it on GoDaddy.
+    try {
+      await connectDB();
+    } catch (dbErr) {
+      const code = dbErr?.original?.code || dbErr?.parent?.code || dbErr?.code;
+      if (code === 'ER_BAD_DB_ERROR') {
+        logger.warn('Database does not exist yet (ER_BAD_DB_ERROR). Server starting so /api/v1/setup/aws-db can initialize it.');
+      } else {
+        throw dbErr;
+      }
+    }
 
     const server = app.listen(PORT, () => {
       logger.info(`🚀 Wiftil API running on port ${PORT} [${NODE_ENV.toUpperCase()}]`);

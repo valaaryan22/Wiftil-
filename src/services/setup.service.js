@@ -1,5 +1,7 @@
 'use strict';
 
+const path = require('path');
+const { Sequelize } = require('sequelize');
 const { v4: uuidv4 } = require('uuid');
 const db = require('../models');
 const logger = require('../utils/logger');
@@ -12,8 +14,76 @@ const SYSTEM_ROLES = [
   { name: 'BOSS',       displayName: 'Boss',        accessLevel: 1, color: '#EF4444', isSystem: true, description: 'Top-level executive' },
 ];
 
+function getDbErrorCode(err) {
+  return err?.original?.code || err?.parent?.code || err?.code;
+}
+
+/**
+ * Connects without selecting a database and creates DB_NAME if it does not exist.
+ * Matches step 1-2 of scripts/setup-aws-db.js for remote API execution (e.g. GoDaddy).
+ */
+async function ensureDatabaseExists() {
+  const env = process.env.NODE_ENV || 'development';
+  const cfg = require(path.join(__dirname, '../config/sequelize.js'))[env];
+  const dbName = cfg.database || process.env.DB_NAME;
+
+  if (!dbName) {
+    throw new Error('DB_NAME is not configured');
+  }
+
+  const safeDbName = String(dbName).replace(/`/g, '``');
+  const rootSeq = new Sequelize(null, cfg.username, cfg.password, {
+    host: cfg.host,
+    port: cfg.port,
+    dialect: cfg.dialect,
+    logging: false,
+    dialectOptions: cfg.dialectOptions,
+  });
+
+  try {
+    await rootSeq.authenticate();
+    try {
+      await rootSeq.query(
+        `CREATE DATABASE IF NOT EXISTS \`${safeDbName}\` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;`
+      );
+      logger.info(`[Setup] Database '${dbName}' verified/created`);
+      return { databaseEnsured: true, dbCreationWarning: null };
+    } catch (err) {
+      const code = getDbErrorCode(err);
+      // Shared hosts like GoDaddy cPanel often pre-create the DB and restrict CREATE DATABASE
+      if (code === 'ER_DBACCESS_DENIED_ERROR' || code === 'ER_ACCESS_DENIED_ERROR') {
+        logger.warn(`[Setup] Skipping CREATE DATABASE (insufficient privilege): ${err.message}`);
+        return {
+          databaseEnsured: false,
+          dbCreationWarning: 'CREATE DATABASE skipped due to DB user permissions; attempting direct connection to existing database',
+        };
+      }
+      throw err;
+    }
+  } finally {
+    await rootSeq.close().catch(() => {});
+  }
+}
+
 async function getSetupStatus() {
-  await db.sequelize.authenticate();
+  try {
+    await db.sequelize.authenticate();
+  } catch (err) {
+    if (getDbErrorCode(err) === 'ER_BAD_DB_ERROR') {
+      return {
+        dbConnected: false,
+        databaseExists: false,
+        database: db.sequelize.config.database,
+        tablesCount: 0,
+        rolesCount: 0,
+        usersCount: 0,
+        needsDatabaseCreation: true,
+        needsSync: true,
+        needsSeed: true,
+      };
+    }
+    throw err;
+  }
 
   const tables = await db.sequelize.getQueryInterface().showAllTables();
   let rolesCount = 0;
@@ -33,10 +103,12 @@ async function getSetupStatus() {
 
   return {
     dbConnected: true,
+    databaseExists: true,
     database: db.sequelize.config.database,
     tablesCount: Array.isArray(tables) ? tables.length : 0,
     rolesCount,
     usersCount,
+    needsDatabaseCreation: false,
     needsSync: !tables || tables.length === 0,
     needsSeed: rolesCount < SYSTEM_ROLES.length || usersCount === 0,
   };
@@ -46,7 +118,12 @@ async function getSetupStatus() {
  * Safely syncs all Sequelize models (creates missing tables / alters columns without dropping data)
  * and seeds default system roles + initial Boss user if users table is empty.
  */
-async function syncAndSeedDatabase({ alter = true, seedUsers = true } = {}) {
+async function syncAndSeedDatabase({ alter = true, seedUsers = true, createDb = false } = {}) {
+  let dbInit = {};
+  if (createDb) {
+    dbInit = await ensureDatabaseExists();
+  }
+
   await db.sequelize.authenticate();
   logger.info('[Setup] Database connection verified');
 
@@ -112,6 +189,7 @@ async function syncAndSeedDatabase({ alter = true, seedUsers = true } = {}) {
   return {
     dbConnected: true,
     database: db.sequelize.config.database,
+    ...dbInit,
     syncMode,
     syncWarning,
     tablesCount: Array.isArray(tables) ? tables.length : 0,
@@ -123,7 +201,17 @@ async function syncAndSeedDatabase({ alter = true, seedUsers = true } = {}) {
   };
 }
 
+/**
+ * Full AWS/remote DB setup equivalent to scripts/setup-aws-db.js:
+ * creates DB if missing, syncs all Sequelize models, and seeds default roles (+ initial Boss user).
+ */
+async function runAwsDbSetup({ alter = true, seedUsers = true } = {}) {
+  return syncAndSeedDatabase({ alter, seedUsers, createDb: true });
+}
+
 module.exports = {
+  ensureDatabaseExists,
   getSetupStatus,
   syncAndSeedDatabase,
+  runAwsDbSetup,
 };
