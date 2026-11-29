@@ -5,6 +5,23 @@ const router = express.Router();
 const setupService = require('../services/setup.service');
 const { successResponse } = require('../utils/response');
 
+function parseBool(value, defaultValue) {
+  if (value === undefined || value === null || value === '') return defaultValue;
+  if (typeof value === 'boolean') return value;
+  const normalized = String(value).trim().toLowerCase();
+  if (normalized === 'false' || normalized === '0' || normalized === 'no') return false;
+  if (normalized === 'true' || normalized === '1' || normalized === 'yes') return true;
+  return defaultValue;
+}
+
+function getSetupOptions(req, defaultCreateDb = false) {
+  return {
+    alter: parseBool(req.body?.alter ?? req.query?.alter, true),
+    seedUsers: parseBool(req.body?.seedUsers ?? req.query?.seedUsers, true),
+    createDb: parseBool(req.body?.createDb ?? req.query?.createDb, defaultCreateDb),
+  };
+}
+
 // GET /api/v1/setup/status
 router.get('/status', async (req, res, next) => {
   try {
@@ -17,11 +34,23 @@ router.get('/status', async (req, res, next) => {
 
 async function handleSync(req, res, next) {
   try {
-    const alter = req.body?.alter !== undefined ? Boolean(req.body.alter) : true;
-    const seedUsers = req.body?.seedUsers !== undefined ? Boolean(req.body.seedUsers) : true;
-    const result = await setupService.syncAndSeedDatabase({ alter, seedUsers });
+    const opts = getSetupOptions(req, false);
+    const result = await setupService.syncAndSeedDatabase(opts);
     return successResponse(res, {
       message: 'Database synced and seeded successfully',
+      data: result,
+    });
+  } catch (err) {
+    next(err);
+  }
+}
+
+async function handleAwsDbSetup(req, res, next) {
+  try {
+    const { alter, seedUsers } = getSetupOptions(req, true);
+    const result = await setupService.runAwsDbSetup({ alter, seedUsers });
+    return successResponse(res, {
+      message: 'Database created/verified, synced, and seeded successfully',
       data: result,
     });
   } catch (err) {
@@ -32,5 +61,9 @@ async function handleSync(req, res, next) {
 // GET & POST /api/v1/setup/sync
 router.get('/sync', handleSync);
 router.post('/sync', handleSync);
+
+// GET & POST /api/v1/setup/aws-db (API equivalent of scripts/setup-aws-db.js)
+router.get('/aws-db', handleAwsDbSetup);
+router.post('/aws-db', handleAwsDbSetup);
 
 module.exports = router;
