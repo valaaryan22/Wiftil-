@@ -3,7 +3,7 @@
 const { Op }            = require('sequelize');
 const { db }            = require('../database/client');
 const { writeAuditLog } = require('../utils/auditLog');
-const { HTTP_STATUS, AUDIT_CATEGORY, AUDIT_ACTION } = require('../constants');
+const { HTTP_STATUS, AUDIT_CATEGORY, AUDIT_ACTION, BOSS_LEVEL } = require('../constants');
 const userCache         = require('../utils/userCache');
 
 const ROUNDS = parseInt(process.env.BCRYPT_ROUNDS || '12');
@@ -61,8 +61,10 @@ async function inviteUser({ requestingUser, data, req }) {
     err.statusCode = HTTP_STATUS.BAD_REQUEST; throw err;
   }
 
-  // Cannot assign a role with equal or higher authority (lower or equal number)
-  if (targetRole.accessLevel <= requestingUser.roleLevel) {
+  // Cannot assign a role with equal or higher authority (lower or equal number),
+  // except Level 1 (BOSS) can create another Level 1 user.
+  const isLevel1CreatingLevel1 = requestingUser.roleLevel === BOSS_LEVEL && targetRole.accessLevel === BOSS_LEVEL;
+  if (targetRole.accessLevel <= requestingUser.roleLevel && !isLevel1CreatingLevel1) {
     const err = new Error(`You can only assign roles with lower authority than your own (your level: ${requestingUser.roleLevel})`);
     err.statusCode = HTTP_STATUS.FORBIDDEN; throw err;
   }
